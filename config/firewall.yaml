@@ -1,0 +1,17 @@
+# ONE firewall file -> applied to AWS Security Groups, Azure NSG, GCP firewall,
+# Oracle Security Lists AND ufw inside private hypervisor VMs.
+# Edit by hand, with scripts/firewall.py, or paste new YAML into the Jenkins job.
+# Anything not listed here is denied.
+rules:
+  - name: ssh
+    port: 22
+    protocol: tcp
+    sources: ["0.0.0.0/0"]      # tighten to your office IP, e.g. 203.0.113.5/32
+  - name: http
+    port: 80
+    protocol: tcp
+    sources: ["0.0.0.0/0"]
+  - name: app
+    port: 8080
+    protocol: tcp
+    sources: ["0.0.0.0/0"]
