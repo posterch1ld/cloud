@@ -83,7 +83,7 @@ pipeline {
       }
     }
     stage('Private hypervisors') {
-      when { expression { params.DEPLOY_MODE in ['private', 'hybrid'] } }
+      when { beforeAgent true; expression { params.DEPLOY_MODE in ['private', 'hybrid'] } }
       agent { label 'onprem' }   // Jenkins agent running on the machine that owns the hypervisors
       steps {
         sh 'APP_IMAGE="$IMAGE" scripts/deploy_private.sh "$HYPERVISORS" ' + (params.DESTROY ? 'destroy' : 'up')
