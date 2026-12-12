@@ -73,9 +73,9 @@ pipeline {
         stage('Oracle') {
           when { expression { params.ORACLE } }
           steps {
-            withCredentials([file(credentialsId: 'oci-config', variable: 'OCI_CONFIG'), string(credentialsId: 'oci-compartment', variable: 'TF_VAR_compartment_id'), string(credentialsId: 'ssh-public-key', variable: 'SSHPUB')]) {
+            withCredentials([file(credentialsId: 'oci-config', variable: 'OCI_CONFIG'), file(credentialsId: 'oci-key', variable: 'OCI_KEY'), string(credentialsId: 'oci-compartment', variable: 'TF_VAR_compartment_id'), string(credentialsId: 'ssh-public-key', variable: 'SSHPUB')]) {
               sh '''
-                mkdir -p ~/.oci && cp "$OCI_CONFIG" ~/.oci/config
+                mkdir -p ~/.oci && cp "$OCI_CONFIG" ~/.oci/config && cp "$OCI_KEY" ~/.oci/oci_api_key.pem && chmod 600 ~/.oci/oci_api_key.pem
                 TF_VAR_image="$IMAGE" TF_VAR_ssh_public_key="$SSHPUB" scripts/deploy_cloud.sh oracle ''' + (params.DESTROY ? 'destroy' : 'apply')
             }
           }

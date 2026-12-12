@@ -4,7 +4,7 @@ terraform {
 # Auth comes from ~/.oci/config or OCI_* / TF_VAR_* environment variables
 provider "oci" { region = var.region }
 
-variable "region"         { default = "us-ashburn-1" }
+variable "region"         { default = "ap-mumbai-1" }
 variable "compartment_id" { type = string }
 variable "image"          { type = string }
 variable "ssh_public_key" { type = string }
