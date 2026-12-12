@@ -4,4 +4,4 @@ set -euo pipefail
 cd "$(dirname "$0")/../terraform/$1"
 terraform init -input=false
 terraform "${2:-apply}" -auto-approve -input=false
-[ "${2:-apply}" = "apply" ] && terraform output
+if [ "${2:-apply}" = "apply" ]; && terraform output; fi
