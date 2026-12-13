@@ -1,0 +1,120 @@
+// HYBRID pipeline: public clouds + private VMs in one run.
+// Order: public first, then private. The private site is told the public URL and calls OUT to it.
+// The public side can never reach the private side.
+// Create a Jenkins job (Pipeline script from SCM) with Script Path = Jenkinsfile.hybrid
+pipeline {
+  agent any
+  parameters {
+    booleanParam(name: 'AWS_EC2_LAMBDA', defaultValue: false, description: 'Public: AWS EC2 + Lambda')
+    booleanParam(name: 'AZURE',  defaultValue: false, description: 'Public: Azure VM')
+    booleanParam(name: 'GCP',    defaultValue: false, description: 'Public: GCP Compute Engine')
+    booleanParam(name: 'ORACLE', defaultValue: false, description: 'Public: Oracle Cloud VM')
+    booleanParam(name: 'VIRTUALBOX', defaultValue: true,  description: 'Private: VirtualBox VM')
+    booleanParam(name: 'HYPERV',     defaultValue: false, description: 'Private: Hyper-V VM')
+    booleanParam(name: 'VMWARE',     defaultValue: false, description: 'Private: VMware VM')
+    booleanParam(name: 'KVM',        defaultValue: false, description: 'Private: KVM VM')
+    string(name: 'REGISTRY', defaultValue: 'docker.io/tashikr', description: 'Container registry path')
+    text(name: 'FIREWALL_YAML', defaultValue: '', description: 'Optional: full replacement for config/firewall.yaml (public firewall)')
+    text(name: 'FIREWALL_PRIVATE_YAML', defaultValue: '', description: 'Optional: full replacement for config/firewall-private.yaml')
+    booleanParam(name: 'DESTROY', defaultValue: false, description: 'Tear down public clouds and remove the app from private VMs')
+  }
+  environment {
+    IMAGE  = "${params.REGISTRY}/hybrid-app:${env.BUILD_NUMBER}"
+    ACTION = "${params.DESTROY ? 'destroy' : 'apply'}"
+  }
+  stages {
+    stage('Firewalls') {
+      steps {
+        script {
+          if (params.FIREWALL_YAML?.trim())         { writeFile file: 'config/firewall.yaml', text: params.FIREWALL_YAML }
+          if (params.FIREWALL_PRIVATE_YAML?.trim()) { writeFile file: 'config/firewall-private.yaml', text: params.FIREWALL_PRIVATE_YAML }
+        }
+        sh 'python3 scripts/firewall.py validate && python3 scripts/firewall.py list'
+        sh 'python3 scripts/firewall_to_ufw.py config/firewall-private.yaml --private-only'
+      }
+    }
+    stage('Build & push image') {
+      when { expression { !params.DESTROY } }
+      steps {
+        withCredentials([usernamePassword(credentialsId: 'registry-creds', usernameVariable: 'RU', passwordVariable: 'RP')]) {
+          sh '''
+            docker build -t "$IMAGE" .
+            echo "$RP" | docker login -u "$RU" --password-stdin "${REGISTRY%%/*}"
+            docker push "$IMAGE"
+          '''
+        }
+      }
+    }
+    stage('Public cloud') {
+      parallel {
+        stage('AWS') {
+          when { expression { params.AWS_EC2_LAMBDA } }
+          steps {
+            withCredentials([usernamePassword(credentialsId: 'aws-creds', usernameVariable: 'AWS_ACCESS_KEY_ID', passwordVariable: 'AWS_SECRET_ACCESS_KEY')]) {
+              sh 'TF_VAR_image="$IMAGE" bash scripts/deploy_cloud.sh aws "$ACTION"'
+            }
+          }
+        }
+        stage('Azure') {
+          when { expression { params.AZURE } }
+          steps {
+            withCredentials([string(credentialsId: 'azure-sp-json', variable: 'AZ_JSON'), string(credentialsId: 'ssh-public-key', variable: 'SSHPUB')]) {
+              sh '''
+                export ARM_CLIENT_ID=$(echo "$AZ_JSON" | jq -r .clientId) ARM_CLIENT_SECRET=$(echo "$AZ_JSON" | jq -r .clientSecret) \
+                       ARM_TENANT_ID=$(echo "$AZ_JSON" | jq -r .tenantId) ARM_SUBSCRIPTION_ID=$(echo "$AZ_JSON" | jq -r .subscriptionId)
+                TF_VAR_image="$IMAGE" TF_VAR_ssh_public_key="$SSHPUB" bash scripts/deploy_cloud.sh azure "$ACTION"
+              '''
+            }
+          }
+        }
+        stage('GCP') {
+          when { expression { params.GCP } }
+          steps {
+            withCredentials([file(credentialsId: 'gcp-sa-key', variable: 'GOOGLE_APPLICATION_CREDENTIALS'), string(credentialsId: 'gcp-project', variable: 'TF_VAR_project')]) {
+              sh 'TF_VAR_image="$IMAGE" bash scripts/deploy_cloud.sh gcp "$ACTION"'
+            }
+          }
+        }
+        stage('Oracle') {
+          when { expression { params.ORACLE } }
+          steps {
+            withCredentials([file(credentialsId: 'oci-config', variable: 'OCI_CONFIG'), file(credentialsId: 'oci-key', variable: 'OCI_KEY'), string(credentialsId: 'oci-compartment', variable: 'TF_VAR_compartment_id'), string(credentialsId: 'ssh-public-key', variable: 'SSHPUB')]) {
+              sh '''
+                mkdir -p ~/.oci && cp "$OCI_CONFIG" ~/.oci/config && cp "$OCI_KEY" ~/.oci/oci_api_key.pem && chmod 600 ~/.oci/oci_api_key.pem
+                TF_VAR_image="$IMAGE" TF_VAR_ssh_public_key="$SSHPUB" bash scripts/deploy_cloud.sh oracle "$ACTION"
+              '''
+            }
+          }
+        }
+      }
+    }
+    stage('Find public URL') {
+      when { expression { !params.DESTROY } }
+      steps {
+        script {
+          env.PUBLIC_URL = sh(returnStdout: true, script: 'bash scripts/public_url.sh || true').trim()
+          echo "Public URL for the private site to report to: '${env.PUBLIC_URL}'"
+        }
+      }
+    }
+    stage('Private servers') {
+      steps {
+        withCredentials([file(credentialsId: 'private-ssh-key', variable: 'SSH_KEY_FILE')]) {
+          script {
+            def hvs = []
+            if (params.VIRTUALBOX) { hvs << 'virtualbox' }
+            if (params.HYPERV)     { hvs << 'hyperv' }
+            if (params.VMWARE)     { hvs << 'vmware' }
+            if (params.KVM)        { hvs << 'kvm' }
+            if (hvs.isEmpty()) { error('Tick at least one private hypervisor.') }
+            def action = params.DESTROY ? 'remove' : 'deploy'
+            for (hv in hvs) {
+              sh "bash scripts/deploy_private_ssh.sh ${hv} \"\$IMAGE\" \"\${PUBLIC_URL:-}\" ${action}"
+            }
+          }
+        }
+      }
+    }
+  }
+  post { always { echo "HYBRID pipeline. Image=${env.IMAGE}" } }
+}

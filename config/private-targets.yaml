@@ -1,0 +1,9 @@
+# One entry per hypervisor. Each is a VM you built yourself on that hypervisor.
+# host/port = how JENKINS reaches that VM over SSH.
+#  - VirtualBox with NAT + port-forward 2222 -> 22: use host.docker.internal and port 2222
+#  - Hyper-V / VMware / KVM: use the VM's own private IP (e.g. 192.168.x.x) and port 22
+targets:
+  virtualbox: { host: host.docker.internal, port: 2222, user: ubuntu }
+  hyperv:     { host: 192.168.0.50,         port: 22,   user: ubuntu }
+  vmware:     { host: 192.168.0.51,         port: 22,   user: ubuntu }
+  kvm:        { host: 192.168.0.52,         port: 22,   user: ubuntu }

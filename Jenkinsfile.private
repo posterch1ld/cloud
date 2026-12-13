@@ -1,0 +1,59 @@
+// PRIVATE pipeline: build the image, deploy it over SSH to the private VMs on the hypervisors you tick.
+// Private VMs are never exposed to the internet. They call OUT to the public site (heartbeat).
+// Create a Jenkins job (Pipeline script from SCM) with Script Path = Jenkinsfile.private
+pipeline {
+  agent any
+  parameters {
+    booleanParam(name: 'VIRTUALBOX', defaultValue: true,  description: 'Deploy to the VirtualBox VM')
+    booleanParam(name: 'HYPERV',     defaultValue: false, description: 'Deploy to the Hyper-V VM')
+    booleanParam(name: 'VMWARE',     defaultValue: false, description: 'Deploy to the VMware VM')
+    booleanParam(name: 'KVM',        defaultValue: false, description: 'Deploy to the KVM VM')
+    string(name: 'PUBLIC_URL', defaultValue: '', description: 'Public site URL the private site reports to, e.g. http://1.2.3.4:8080 (optional)')
+    string(name: 'REGISTRY', defaultValue: 'docker.io/tashikr', description: 'Container registry path')
+    text(name: 'FIREWALL_YAML', defaultValue: '', description: 'Optional: full replacement for config/firewall-private.yaml')
+    booleanParam(name: 'DESTROY', defaultValue: false, description: 'Remove the app from the selected private VMs')
+  }
+  environment {
+    IMAGE = "${params.REGISTRY}/hybrid-app:${env.BUILD_NUMBER}"
+  }
+  stages {
+    stage('Firewall') {
+      steps {
+        script { if (params.FIREWALL_YAML?.trim()) { writeFile file: 'config/firewall-private.yaml', text: params.FIREWALL_YAML } }
+        // fails the build if any rule allows a public address
+        sh 'python3 scripts/firewall_to_ufw.py config/firewall-private.yaml --private-only'
+      }
+    }
+    stage('Build & push image') {
+      when { expression { !params.DESTROY } }
+      steps {
+        withCredentials([usernamePassword(credentialsId: 'registry-creds', usernameVariable: 'RU', passwordVariable: 'RP')]) {
+          sh '''
+            docker build -t "$IMAGE" .
+            echo "$RP" | docker login -u "$RU" --password-stdin "${REGISTRY%%/*}"
+            docker push "$IMAGE"
+          '''
+        }
+      }
+    }
+    stage('Private servers') {
+      steps {
+        withCredentials([file(credentialsId: 'private-ssh-key', variable: 'SSH_KEY_FILE')]) {
+          script {
+            def hvs = []
+            if (params.VIRTUALBOX) { hvs << 'virtualbox' }
+            if (params.HYPERV)     { hvs << 'hyperv' }
+            if (params.VMWARE)     { hvs << 'vmware' }
+            if (params.KVM)        { hvs << 'kvm' }
+            if (hvs.isEmpty()) { error('Tick at least one hypervisor.') }
+            def action = params.DESTROY ? 'remove' : 'deploy'
+            for (hv in hvs) {
+              sh "bash scripts/deploy_private_ssh.sh ${hv} \"\$IMAGE\" \"\$PUBLIC_URL\" ${action}"
+            }
+          }
+        }
+      }
+    }
+  }
+  post { always { echo "PRIVATE pipeline. Image=${env.IMAGE}" } }
+}

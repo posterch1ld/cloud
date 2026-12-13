@@ -1,0 +1,12 @@
+# Firewall for PRIVATE servers (applied with ufw by Jenkins over SSH).
+# Only private address ranges are allowed, so nothing from the internet can get in.
+# The pipeline REFUSES to deploy if any source here is a public address.
+rules:
+  - name: ssh
+    port: 22
+    protocol: tcp
+    sources: ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]
+  - name: app
+    port: 8080
+    protocol: tcp
+    sources: ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]
